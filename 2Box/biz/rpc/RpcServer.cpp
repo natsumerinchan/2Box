@@ -8,6 +8,51 @@ import Biz.Core;
 import MainApp;
 import UI.MainWindow;
 
+namespace
+{
+	// 已有 2Box 实例在运行时，把它的主窗口带到前台（而不是弹窗提示）
+	bool bring_existing_instance_to_foreground()
+	{
+		HWND hWnd = FindWindowW(MainApp::appName.data(), nullptr);
+		// 已有实例可能还在启动中（尚未创建完窗口），短暂重试
+		for (int i = 0; i < 40 && hWnd == nullptr; ++i)
+		{
+			Sleep(50);
+			hWnd = FindWindowW(MainApp::appName.data(), nullptr);
+		}
+		if (!hWnd)
+		{
+			return false;
+		}
+
+		if (IsIconic(hWnd))
+		{
+			ShowWindow(hWnd, SW_RESTORE);
+		}
+		else
+		{
+			// 兼容窗口被隐藏到托盘的情况
+			ShowWindow(hWnd, SW_SHOW);
+		}
+		SetForegroundWindow(hWnd);
+		if (GetForegroundWindow() != hWnd)
+		{
+			// 某些情况下（例如窗口所有者进程的完整性级别更高）SetForegroundWindow 会失败，这里再做一次尝试
+			SwitchToThisWindow(hWnd, TRUE);
+		}
+		if (GetForegroundWindow() != hWnd)
+		{
+			// 实在无法抢占前台时，至少让任务栏图标闪烁提醒用户
+			FLASHWINFO flashInfo{sizeof(flashInfo)};
+			flashInfo.hwnd = hWnd;
+			flashInfo.dwFlags = FLASHW_ALL | FLASHW_TIMERNOFG;
+			flashInfo.uCount = 3;
+			FlashWindowEx(&flashInfo);
+		}
+		return true;
+	}
+}
+
 namespace rpc
 {
 	Server::Server()
@@ -17,7 +62,11 @@ namespace rpc
 		{
 			if (status == RPC_S_DUPLICATE_ENDPOINT)
 			{
-				MessageBoxW(nullptr, L"2Box已经运行", L"2Box", MB_OK);
+				// 已有实例在运行：不再弹窗提示“2Box已经运行”，而是直接把已有实例的主窗口带到前台
+				if (!bring_existing_instance_to_foreground())
+				{
+					MessageBoxW(nullptr, L"2Box已经在运行，但未能找到它的主窗口", L"2Box", MB_OK | MB_ICONWARNING);
+				}
 				throw std::runtime_error{""};
 			}
 			// ReSharper disable once StringLiteralTypo
