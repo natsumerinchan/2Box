@@ -2,6 +2,7 @@
 module;
 // #define _CRT_SECURE_NO_WARNINGS
 // #include <cstdio>
+#include "redirect_exclude.h"
 module GlobalData;
 
 import "sys_defs.h";
@@ -12,6 +13,15 @@ import "sys_defs.hpp";
 
 namespace
 {
+	// 正在读取/刷新排除名单配置时置位：避免本线程读取配置文件触发的文件挂接再次进入排除名单刷新而造成死锁
+	thread_local bool t_loadingRedirectExcludeRule = false;
+
+	struct RedirectExcludeLoadGuard
+	{
+		RedirectExcludeLoadGuard() noexcept { t_loadingRedirectExcludeRule = true; }
+		~RedirectExcludeLoadGuard() noexcept { t_loadingRedirectExcludeRule = false; }
+	};
+
 	// void InitConsole()
 	// {
 	// 	if (!AllocConsole())
@@ -80,6 +90,12 @@ namespace global
 		m_envFlagNameA = std::format("{:016X}", envFlag);
 		m_rootPath = rootPath;
 
+		// 路径重定向排除名单配置文件：<root>\Env\data\redirect_exclude.txt
+		m_redirectExcludeFilePath = std::format(L"{}\\Env\\data\\redirect_exclude.txt", m_rootPath);
+		m_redirectExcludeFilePathLower = m_redirectExcludeFilePath;
+		std::transform(m_redirectExcludeFilePathLower.begin(), m_redirectExcludeFilePathLower.end(), m_redirectExcludeFilePathLower.begin(), std::towlower);
+		initializeRedirectExcludeRule();
+
 		initializePrivilegesAbout();
 		initializeRegistry();
 		initializeSelfPath();
@@ -109,10 +125,22 @@ namespace global
 		std::wstring lowerPath(pathToCheck);
 		std::transform(lowerPath.begin(), lowerPath.end(), lowerPath.begin(), std::towlower);
 
+		// 2Box 自己的排除名单配置文件（以及 Env\data 下由 2Box 管理的文件）始终走真实路径
+		if (lowerPath == m_redirectExcludeFilePathLower)
+		{
+			return false;
+		}
+
 		if (lowerPath.contains(L"microsoft")
 			|| lowerPath.contains(L"nvidia")
 			|| lowerPath.contains(L"amd")
 			|| lowerPath.contains(LR"(\2box\env\)"))
+		{
+			return false;
+		}
+
+		// 命中用户配置的“路径重定向排除名单”：该路径（含子路径）不进行重定向
+		if (isRedirectExcluded(lowerPath))
 		{
 			return false;
 		}
@@ -159,6 +187,105 @@ namespace global
 		{
 		}
 		return std::nullopt;
+	}
+
+	bool Data::isRedirectExcluded(std::wstring_view lowerPath) const
+	{
+		if (lowerPath.empty() || t_loadingRedirectExcludeRule)
+		{
+			return false;
+		}
+		try
+		{
+			refreshRedirectExcludeRuleIfNeeded();
+			std::shared_lock lock(m_excludeMutex);
+			if (m_redirectExcludeText.empty())
+			{
+				return false;
+			}
+			return redirect_exclude_matches(std::wstring{lowerPath}.c_str(), m_redirectExcludeText.c_str()) != 0;
+		}
+		catch (...)
+		{
+			return false;
+		}
+	}
+
+	void Data::initializeRedirectExcludeRule()
+	{
+		if (t_loadingRedirectExcludeRule)
+		{
+			return;
+		}
+		try
+		{
+			RedirectExcludeLoadGuard guard;
+			std::unique_lock lock(m_excludeMutex);
+			std::vector<wchar_t> buffer(REDIRECT_EXCLUDE_TEXT_CAPACITY);
+			const int count = redirect_exclude_load_text(m_redirectExcludeFilePath.c_str(), buffer.data(), REDIRECT_EXCLUDE_TEXT_CAPACITY);
+			if (count >= 0)
+			{
+				m_redirectExcludeText.assign(buffer.data());
+			}
+			WIN32_FILE_ATTRIBUTE_DATA attributes{};
+			std::uint64_t stamp = 0;
+			if (GetFileAttributesExW(m_redirectExcludeFilePath.c_str(), GetFileExInfoStandard, &attributes))
+			{
+				stamp = (static_cast<std::uint64_t>(attributes.ftLastWriteTime.dwHighDateTime) << 32)
+					| attributes.ftLastWriteTime.dwLowDateTime;
+				stamp ^= (static_cast<std::uint64_t>(attributes.nFileSizeHigh) << 32) | attributes.nFileSizeLow;
+			}
+			m_excludeFileStamp = stamp;
+			m_excludeLastCheckTick = GetTickCount64();
+			m_excludeLoadedOnce = true;
+		}
+		catch (...)
+		{
+		}
+	}
+
+	void Data::refreshRedirectExcludeRuleIfNeeded() const
+	{
+		if (t_loadingRedirectExcludeRule)
+		{
+			return;
+		}
+		const ULONGLONG now = GetTickCount64();
+		{
+			std::shared_lock lock(m_excludeMutex);
+			if (m_excludeLoadedOnce && now - m_excludeLastCheckTick < 1000)
+			{
+				return;
+			}
+		}
+		try
+		{
+			RedirectExcludeLoadGuard guard;
+			std::unique_lock lock(m_excludeMutex);
+			m_excludeLastCheckTick = now;
+			WIN32_FILE_ATTRIBUTE_DATA attributes{};
+			std::uint64_t stamp = 0;
+			if (GetFileAttributesExW(m_redirectExcludeFilePath.c_str(), GetFileExInfoStandard, &attributes))
+			{
+				stamp = (static_cast<std::uint64_t>(attributes.ftLastWriteTime.dwHighDateTime) << 32)
+					| attributes.ftLastWriteTime.dwLowDateTime;
+				stamp ^= (static_cast<std::uint64_t>(attributes.nFileSizeHigh) << 32) | attributes.nFileSizeLow;
+			}
+			if (!m_excludeLoadedOnce || stamp != m_excludeFileStamp)
+			{
+				std::vector<wchar_t> buffer(REDIRECT_EXCLUDE_TEXT_CAPACITY);
+				const int count = redirect_exclude_load_text(m_redirectExcludeFilePath.c_str(), buffer.data(), REDIRECT_EXCLUDE_TEXT_CAPACITY);
+				if (count >= 0)
+				{
+					m_redirectExcludeText.assign(buffer.data());
+				}
+				m_excludeFileStamp = stamp;
+				m_excludeLoadedOnce = true;
+			}
+		}
+		catch (...)
+		{
+		}
 	}
 
 	void Data::initializePrivilegesAbout()

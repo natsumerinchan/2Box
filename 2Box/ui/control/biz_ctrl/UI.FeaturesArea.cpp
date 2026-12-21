@@ -1,3 +1,5 @@
+module;
+#include "redirect_exclude.h"
 module UI.FeaturesArea;
 
 import "sys_defs.h";
@@ -322,16 +324,18 @@ namespace ui
 			MessageBoxW(owner()->nativeHandle(), SYNC_TIPS.data(), MainApp::appName.data(), MB_OK);
 		});
 
-		for (Button* bgBtn : {&m_setBackgroundBtn, &m_clearBackgroundBtn})
+		for (Button* secondaryBtn : {&m_setBackgroundBtn, &m_clearBackgroundBtn, &m_excludePathsBtn})
 		{
-			bgBtn->setBackgroundColor(D2D1::ColorF(0xf0f0f0), Button::EState::Normal);
-			bgBtn->setBackgroundColor(D2D1::ColorF(0xe0e0e0), Button::EState::Hover);
-			bgBtn->setBackgroundColor(D2D1::ColorF(0xd5d5d5), Button::EState::Active);
-			bgBtn->setTextColor(D2D1::ColorF(0x333333));
+			secondaryBtn->setBackgroundColor(D2D1::ColorF(0xf0f0f0), Button::EState::Normal);
+			secondaryBtn->setBackgroundColor(D2D1::ColorF(0xe0e0e0), Button::EState::Hover);
+			secondaryBtn->setBackgroundColor(D2D1::ColorF(0xd5d5d5), Button::EState::Active);
+			secondaryBtn->setTextColor(D2D1::ColorF(0x333333));
 		}
 		m_clearBackgroundBtn.setText(L"清除背景");
+		m_excludePathsBtn.setText(L"排除路径");
 		m_setBackgroundBtn.setOnClick([this] { onSetBackgroundBtnClick(); });
 		m_clearBackgroundBtn.setOnClick([this] { onClearBackgroundBtnClick(); });
+		m_excludePathsBtn.setOnClick([this] { onExcludePathsBtnClick(); });
 		updateBackgroundButtons();
 	}
 
@@ -417,21 +421,82 @@ namespace ui
 		owner()->invalidateRect();
 	}
 
+	void FeaturesArea::onExcludePathsBtnClick()
+	{
+		namespace fs = std::filesystem;
+		const fs::path excludeFilePath = fs::path{biz::app_data_dir()} / L"redirect_exclude.txt";
+
+		std::vector<wchar_t> buffer(REDIRECT_EXCLUDE_TEXT_CAPACITY, L'\0');
+		const int loadedCount = redirect_exclude_load_text(excludeFilePath.c_str(), buffer.data(), REDIRECT_EXCLUDE_TEXT_CAPACITY);
+		const std::wstring currentText = loadedCount >= 0 ? std::wstring{buffer.data()} : std::wstring{};
+
+		const std::optional<std::wstring> editedText = ui::prompt_multiline_text_input(
+			owner()->nativeHandle(),
+			L"路径重定向排除名单",
+			L"每行一个路径：命中这些路径（含子路径）的读写不会被重定向。\n"
+			L"不区分大小写，支持 %环境变量%；留空表示不排除任何路径。\n"
+			L"新启动的进程立即生效，运行中的进程约 2 秒内生效。",
+			currentText,
+			true);
+		if (!editedText.has_value())
+		{
+			return;
+		}
+		const int savedCount = redirect_exclude_save_text(excludeFilePath.c_str(), editedText.value().c_str());
+		if (savedCount < 0)
+		{
+			MessageBoxW(owner()->nativeHandle(),
+			            L"保存路径重定向排除名单失败，请检查 Env\\data 目录是否可写。",
+			            MainApp::appName.data(),
+			            MB_OK | MB_ICONERROR);
+			return;
+		}
+		const std::wstring tip = savedCount == 0
+			                         ? std::wstring{L"已清空排除名单（不排除任何路径）。"}
+			                         : std::format(L"已保存 {} 条排除路径。\n新启动的进程立即生效，运行中的进程约 2 秒内生效。", savedCount);
+		MessageBoxW(owner()->nativeHandle(), tip.c_str(), MainApp::appName.data(), MB_OK | MB_ICONINFORMATION);
+	}
+
 	void FeaturesArea::onResize(float width, float height)
 	{
 		m_tileWndBtn.setBounds(D2D1::RectF(PADDING, PADDING, PADDING + BUTTON_WIDTH, PADDING + BUTTON_HEIGHT));
 		m_tileCheckbox.setBounds(D2D1::RectF(CHECK_BOX_X_POS, CHECK_BOX_Y_POS, CHECK_BOX_X_POS + CHECKBOX_SIZE, CHECK_BOX_Y_POS + CHECKBOX_SIZE));
-		const float syncBtnXPos = CHECK_BOX_TIPS_X_POS + m_checkBoxTextWidth + PADDING * 4.f;
+		const float syncBtnXPos = CHECK_BOX_TIPS_X_POS + m_checkBoxTextWidth + GAP * 2.f;
 		m_syncBtn.setBounds(D2D1::RectF(syncBtnXPos, PADDING, syncBtnXPos + BUTTON_WIDTH, PADDING + BUTTON_HEIGHT));
-		// 背景图片相关按钮优先靠右放置；窗口过窄时紧随“同步输入”按钮排列，避免重叠
-		const float setBtnXPosAfterSync = syncBtnXPos + BUTTON_WIDTH + GAP;
-		const float setBtnXPosRightAligned = width - PADDING - BUTTON_WIDTH - GAP - BUTTON_WIDTH;
-		const float setBtnXPos = setBtnXPosRightAligned >= setBtnXPosAfterSync ? setBtnXPosRightAligned : setBtnXPosAfterSync;
-		m_setBackgroundBtn.setBounds(D2D1::RectF(setBtnXPos, PADDING,
-		                                         setBtnXPos + BUTTON_WIDTH, PADDING + BUTTON_HEIGHT));
-		const float clearBackgroundBtnXPos = setBtnXPos + BUTTON_WIDTH + GAP;
-		m_clearBackgroundBtn.setBounds(D2D1::RectF(clearBackgroundBtnXPos, PADDING,
-		                                           clearBackgroundBtnXPos + BUTTON_WIDTH, PADDING + BUTTON_HEIGHT));
+		// 右侧辅助按钮组（排除路径 / 设置背景 / 清除背景）：优先靠右放置；窗口较窄时紧随“同步输入”按钮排列；更窄时压缩按钮宽度并使用小字号，避免被裁切
+		constexpr float AUX_BUTTON_WIDTH = 68.f;
+		const float auxGroupWidth = AUX_BUTTON_WIDTH * 3.f + GAP * 2.f;
+		const float auxStartAfterSync = syncBtnXPos + BUTTON_WIDTH + GAP;
+		const float auxStartRightAligned = width - PADDING - auxGroupWidth;
+		float auxStart = auxStartRightAligned >= auxStartAfterSync ? auxStartRightAligned : auxStartAfterSync;
+		float auxButtonWidth = AUX_BUTTON_WIDTH;
+		float auxGap = GAP;
+		bool auxCompact = false;
+		if (auxStartRightAligned < auxStartAfterSync)
+		{
+			const float available = width - PADDING - auxStartAfterSync;
+			if (available < auxGroupWidth)
+			{
+				// 紧凑布局：缩小按钮宽度与间距，并改用较小的提示字体
+				auxCompact = true;
+				auxGap = 6.f;
+				auxButtonWidth = std::clamp((available - auxGap * 2.f) / 3.f, 46.f, 64.f);
+			}
+		}
+		if (auxCompact != m_auxCompact)
+		{
+			m_auxCompact = auxCompact;
+			IDWriteTextFormat* const fmt = auxCompact ? app().textFormat().pTipsFormat : app().textFormat().pMainFormat;
+			m_excludePathsBtn.setTextFormat(fmt);
+			m_setBackgroundBtn.setTextFormat(fmt);
+			m_clearBackgroundBtn.setTextFormat(fmt);
+		}
+		m_excludePathsBtn.setBounds(D2D1::RectF(auxStart, PADDING,
+		                                        auxStart + auxButtonWidth, PADDING + BUTTON_HEIGHT));
+		m_setBackgroundBtn.setBounds(D2D1::RectF(auxStart + auxButtonWidth + auxGap, PADDING,
+		                                         auxStart + auxButtonWidth * 2.f + auxGap, PADDING + BUTTON_HEIGHT));
+		m_clearBackgroundBtn.setBounds(D2D1::RectF(auxStart + (auxButtonWidth + auxGap) * 2.f, PADDING,
+		                                           auxStart + auxButtonWidth * 3.f + auxGap * 2.f, PADDING + BUTTON_HEIGHT));
 	}
 
 	void FeaturesArea::drawImpl(const RenderContext& renderCtx)
@@ -464,6 +529,7 @@ namespace ui
 		}
 
 		m_syncBtn.draw(renderCtx);
+		m_excludePathsBtn.draw(renderCtx);
 		m_setBackgroundBtn.draw(renderCtx);
 		m_clearBackgroundBtn.draw(renderCtx);
 	}

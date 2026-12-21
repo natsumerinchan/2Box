@@ -386,6 +386,223 @@ namespace ui
 				return TRUE;
 			}
 		}
+
+		// ---------------- 多行文本输入对话框（路径排除名单编辑等） ----------------
+
+		constexpr WORD MULTILINE_EDIT_ID = 1011;
+		constexpr WORD MULTILINE_LABEL_ID = 1012;
+		constexpr WORD MULTILINE_ADD_FOLDER_BUTTON_ID = 1013;
+
+		struct MultilineTextInputContext
+		{
+			std::wstring initialText;
+			bool withAddFolderButton{false};
+			std::wstring result;
+		};
+
+		std::vector<std::uint8_t> build_multiline_text_input_template(std::wstring_view title, std::wstring_view promptLabel, bool withAddFolderButton)
+		{
+			constexpr DWORD DIALOG_STYLE = static_cast<DWORD>(WS_POPUP | WS_CAPTION | WS_SYSMENU |
+				DS_MODALFRAME | DS_CENTER | DS_SETFONT);
+			const WORD itemCount = withAddFolderButton ? 5 : 4;
+
+			constexpr short DIALOG_WIDTH = 330;
+			constexpr short CONTROL_MARGIN = 10;
+			constexpr short CONTROL_WIDTH = DIALOG_WIDTH - CONTROL_MARGIN * 2; // 310
+			constexpr short PROMPT_LABEL_TOP = 8;
+			constexpr short PROMPT_LABEL_HEIGHT = 38;
+			constexpr short EDIT_TOP = 48;
+			constexpr short EDIT_HEIGHT = 102;
+			constexpr short BUTTON_TOP = EDIT_TOP + EDIT_HEIGHT + 8; // 158
+			constexpr short BUTTON_WIDTH = 56;
+			constexpr short BUTTON_HEIGHT = 14;
+			constexpr short ADD_FOLDER_BUTTON_WIDTH = 78;
+			constexpr short BUTTON_GAP = 8;
+			constexpr short CANCEL_LEFT = DIALOG_WIDTH - CONTROL_MARGIN - BUTTON_WIDTH; // 264
+			constexpr short OK_LEFT = CANCEL_LEFT - BUTTON_GAP - BUTTON_WIDTH; // 200
+			constexpr short DIALOG_HEIGHT = BUTTON_TOP + BUTTON_HEIGHT + CONTROL_MARGIN; // 182
+
+			std::vector<std::uint8_t> buffer;
+			buffer.reserve(512);
+
+			append_dword(buffer, DIALOG_STYLE);
+			append_dword(buffer, 0);
+			append_word(buffer, itemCount);
+			append_word(buffer, 0);
+			append_word(buffer, 0);
+			append_word(buffer, static_cast<WORD>(DIALOG_WIDTH));
+			append_word(buffer, static_cast<WORD>(DIALOG_HEIGHT));
+
+			append_word(buffer, 0);
+			append_word(buffer, 0);
+			append_string(buffer, title);
+			append_word(buffer, DIALOG_FONT_POINT_SIZE);
+			append_string(buffer, L"Segoe UI");
+
+			append_control(buffer, ControlTemplate{
+				              static_cast<DWORD>(WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX),
+				              CONTROL_MARGIN, PROMPT_LABEL_TOP, CONTROL_WIDTH, PROMPT_LABEL_HEIGHT,
+				              MULTILINE_LABEL_ID, DIALOG_CLASS_STATIC, promptLabel
+			              });
+			append_control(buffer, ControlTemplate{
+				              static_cast<DWORD>(WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | WS_TABSTOP |
+					              ES_LEFT | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN),
+				              CONTROL_MARGIN, EDIT_TOP, CONTROL_WIDTH, EDIT_HEIGHT,
+				              MULTILINE_EDIT_ID, DIALOG_CLASS_EDIT, std::wstring_view{}
+			              });
+			if (withAddFolderButton)
+			{
+				append_control(buffer, ControlTemplate{
+					              static_cast<DWORD>(WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON),
+					              CONTROL_MARGIN, BUTTON_TOP, ADD_FOLDER_BUTTON_WIDTH, BUTTON_HEIGHT,
+					              MULTILINE_ADD_FOLDER_BUTTON_ID, DIALOG_CLASS_BUTTON, L"添加文件夹..."
+				              });
+			}
+			append_control(buffer, ControlTemplate{
+				              static_cast<DWORD>(WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON),
+				              OK_LEFT, BUTTON_TOP, BUTTON_WIDTH, BUTTON_HEIGHT,
+				              static_cast<WORD>(IDOK), DIALOG_CLASS_BUTTON, L"确定"
+			              });
+			append_control(buffer, ControlTemplate{
+				              static_cast<DWORD>(WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON),
+				              CANCEL_LEFT, BUTTON_TOP, BUTTON_WIDTH, BUTTON_HEIGHT,
+				              static_cast<WORD>(IDCANCEL), DIALOG_CLASS_BUTTON, L"取消"
+			              });
+			return buffer;
+		}
+
+		// 打开文件夹选择框并把所选文件夹路径追加到编辑框文本末尾
+		void append_folder_path_to_edit(HWND dlg, HWND edit)
+		{
+			UniqueComPtr<IFileOpenDialog> folderOpen;
+			const HResult hrCreate = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_IFileOpenDialog,
+			                                          reinterpret_cast<void**>(&folderOpen));
+			if (FAILED(hrCreate))
+			{
+				MessageBoxW(dlg, L"无法打开文件夹选择对话框", MainApp::appName.data(), MB_OK | MB_ICONERROR);
+				return;
+			}
+			DWORD options = 0;
+			folderOpen->GetOptions(&options);
+			folderOpen->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+			const HResult hrShow = folderOpen->Show(dlg);
+			if (FAILED(hrShow))
+			{
+				if (hrShow != HRESULT_FROM_WIN32(ERROR_CANCELLED))
+				{
+					MessageBoxW(dlg, L"显示文件夹选择对话框失败", MainApp::appName.data(), MB_OK | MB_ICONERROR);
+				}
+				return;
+			}
+			UniqueComPtr<IShellItem> item;
+			if (FAILED(folderOpen->GetResult(&item)))
+			{
+				return;
+			}
+			PWSTR pszFolderPath = nullptr;
+			if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &pszFolderPath)) || !pszFolderPath)
+			{
+				return;
+			}
+			const std::wstring folderPath{pszFolderPath};
+			CoTaskMemFree(pszFolderPath);
+
+			std::wstring text(static_cast<std::size_t>(GetWindowTextLengthW(edit)) + 1, L'\0');
+			const int copiedLength = GetWindowTextW(edit, text.data(), static_cast<int>(text.size()));
+			text.resize(copiedLength > 0 ? static_cast<std::size_t>(copiedLength) : 0);
+			while (!text.empty() && (text.back() == L'\r' || text.back() == L'\n' || text.back() == L' ' || text.back() == L'\t'))
+			{
+				text.pop_back();
+			}
+			if (!text.empty())
+			{
+				text += L"\r\n";
+			}
+			text += folderPath;
+			SetWindowTextW(edit, text.c_str());
+			SendMessageW(edit, EM_SETSEL, static_cast<WPARAM>(text.size()), static_cast<LPARAM>(text.size()));
+			SetFocus(edit);
+		}
+
+		INT_PTR CALLBACK multiline_text_input_proc(HWND dlg, UINT message, WPARAM wParam, LPARAM lParam)
+		{
+			try
+			{
+				switch (message)
+				{
+				case WM_INITDIALOG:
+				{
+					auto* context = reinterpret_cast<MultilineTextInputContext*>(lParam);
+					if (!context)
+					{
+						EndDialog(dlg, 0);
+						return TRUE;
+					}
+					SetWindowLongPtrW(dlg, DWLP_USER, reinterpret_cast<LONG_PTR>(context));
+					HWND edit = GetDlgItem(dlg, MULTILINE_EDIT_ID);
+					if (edit)
+					{
+						SetWindowTextW(edit, context->initialText.c_str());
+						SendMessageW(edit, EM_SETLIMITTEXT, static_cast<WPARAM>(60000), 0);
+						SendMessageW(edit, EM_SETSEL, static_cast<WPARAM>(-1), static_cast<LPARAM>(-1));
+						SetFocus(edit);
+					}
+					return FALSE;
+				}
+				case WM_COMMAND:
+				{
+					if (HIWORD(wParam) != BN_CLICKED)
+					{
+						return FALSE;
+					}
+					const WORD controlId = LOWORD(wParam);
+					if (controlId == IDCANCEL)
+					{
+						EndDialog(dlg, 0);
+						return TRUE;
+					}
+					if (controlId == MULTILINE_ADD_FOLDER_BUTTON_ID)
+					{
+						HWND edit = GetDlgItem(dlg, MULTILINE_EDIT_ID);
+						if (edit)
+						{
+							append_folder_path_to_edit(dlg, edit);
+						}
+						return TRUE;
+					}
+					if (controlId != IDOK)
+					{
+						return FALSE;
+					}
+					auto* context = reinterpret_cast<MultilineTextInputContext*>(GetWindowLongPtrW(dlg, DWLP_USER));
+					HWND edit = GetDlgItem(dlg, MULTILINE_EDIT_ID);
+					if (!context || !edit)
+					{
+						EndDialog(dlg, 0);
+						return TRUE;
+					}
+					std::wstring rawText(static_cast<std::size_t>(GetWindowTextLengthW(edit)) + 1, L'\0');
+					const int copiedLength = GetWindowTextW(edit, rawText.data(), static_cast<int>(rawText.size()));
+					rawText.resize(copiedLength > 0 ? static_cast<std::size_t>(copiedLength) : 0);
+					context->result = std::move(rawText);
+					EndDialog(dlg, 1);
+					return TRUE;
+				}
+				case WM_CLOSE:
+				{
+					EndDialog(dlg, 0);
+					return TRUE;
+				}
+				default:
+					return FALSE;
+				}
+			}
+			catch (...)
+			{
+				EndDialog(dlg, 0);
+				return TRUE;
+			}
+		}
 	}
 
 	std::optional<std::wstring> prompt_text_input(HWND owner, std::wstring_view title, std::wstring_view promptLabel,
@@ -402,6 +619,31 @@ namespace ui
 				prompt_text_input_proc,
 				reinterpret_cast<LPARAM>(&context));
 			// 1：点击“确定”；0：取消/关闭/owner无效；-1：模板非法等其他创建失败
+			if (dialogResult != 1)
+			{
+				return std::nullopt;
+			}
+			return std::optional<std::wstring>{std::move(context.result)};
+		}
+		catch (...)
+		{
+			return std::nullopt;
+		}
+	}
+
+	std::optional<std::wstring> prompt_multiline_text_input(HWND owner, std::wstring_view title, std::wstring_view promptLabel,
+	                                                        std::wstring_view initialText, bool withAddFolderButton)
+	{
+		try
+		{
+			std::vector<std::uint8_t> dialogTemplate = build_multiline_text_input_template(title, promptLabel, withAddFolderButton);
+			MultilineTextInputContext context{std::wstring{initialText}, withAddFolderButton, {}};
+			const INT_PTR dialogResult = DialogBoxIndirectParamW(
+				app().moduleInstance(),
+				reinterpret_cast<LPCDLGTEMPLATEW>(dialogTemplate.data()),
+				owner,
+				multiline_text_input_proc,
+				reinterpret_cast<LPARAM>(&context));
 			if (dialogResult != 1)
 			{
 				return std::nullopt;

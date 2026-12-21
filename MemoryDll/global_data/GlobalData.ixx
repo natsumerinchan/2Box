@@ -69,6 +69,8 @@ namespace global
 
 		bool isInKnownFolderPath(std::wstring_view path) const;
 		std::optional<std::wstring> getRedirectPath(std::wstring_view knownFolderPath) const;
+		// 判断去掉 \??\ 前缀并小写化后的路径是否命中“路径重定向排除名单”
+		bool isRedirectExcluded(std::wstring_view lowerPath) const;
 
 	private:
 		Data() = default;
@@ -79,6 +81,8 @@ namespace global
 		void initializeDllFullPath();
 		void initializeKnownFolderPath();
 		void initializeMisc();
+		void initializeRedirectExcludeRule();
+		void refreshRedirectExcludeRuleIfNeeded() const;
 
 	private:
 		SystemVersionInfo m_sysVersion;
@@ -95,6 +99,15 @@ namespace global
 		RegKey m_appKey;
 		std::vector<std::wstring> m_knownFolders;
 		std::uint32_t m_inputSyncMsgId{0};
+
+		// 路径重定向排除名单（每次访问时最多每 1 秒检查一次配置文件是否更新，支持运行中热更新）
+		std::wstring m_redirectExcludeFilePath;
+		std::wstring m_redirectExcludeFilePathLower;
+		mutable std::shared_mutex m_excludeMutex;
+		mutable std::wstring m_redirectExcludeText;
+		mutable bool m_excludeLoadedOnce{false};
+		mutable ULONGLONG m_excludeLastCheckTick{0};
+		mutable std::uint64_t m_excludeFileStamp{0};
 	};
 
 	export bool is_app_key_name(std::wstring_view fullName)

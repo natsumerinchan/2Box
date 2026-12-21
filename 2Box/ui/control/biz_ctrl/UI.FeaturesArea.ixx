@@ -20,6 +20,7 @@ namespace ui
 		void initialize();
 		void onSetBackgroundBtnClick();
 		void onClearBackgroundBtnClick();
+		void onExcludePathsBtnClick();
 		void updateBackgroundButtons();
 
 	protected:
@@ -39,5 +40,7 @@ namespace ui
 		Button m_syncBtn{this};
 		Button m_setBackgroundBtn{this};
 		Button m_clearBackgroundBtn{this};
+		Button m_excludePathsBtn{this};
+		bool m_auxCompact{false};
 	};
 }

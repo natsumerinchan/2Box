@@ -27,6 +27,8 @@ namespace biz
 
 	public:
 		std::vector<std::shared_ptr<Env>> getAllEnv() const;
+		// 把各环境缓存的注入 DLL（bin\<flag>_32.bin / _64.bin）刷新为当前 2Box 内嵌的 MemoryDll 版本
+		void refreshCachedDlls() const;
 
 		enum class EChangeType:std::uint8_t
 		{

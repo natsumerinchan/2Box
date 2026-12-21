@@ -263,6 +263,104 @@ namespace biz
 		}
 	}
 
+	// 判断缓存文件内容是否与当前内嵌的 MemoryDll 数据完全一致
+	bool cached_dll_matches(const std::filesystem::path& path, const char* data, unsigned int size)
+	{
+		namespace fs = std::filesystem;
+		std::error_code ec;
+		if (!fs::exists(path, ec) || ec)
+		{
+			return false;
+		}
+		if (fs::file_size(path, ec) != size || ec)
+		{
+			return false;
+		}
+		std::ifstream file{path, std::ios::binary};
+		if (!file)
+		{
+			return false;
+		}
+		std::vector<char> buffer(size);
+		file.read(buffer.data(), static_cast<std::streamsize>(size));
+		return file.gcount() == static_cast<std::streamsize>(size)
+			&& std::memcmp(buffer.data(), data, size) == 0;
+	}
+
+	// 把当前内嵌的 MemoryDll 写入/刷新到某个环境的缓存文件（Env 注入时使用的 .bin）。
+	// 若旧文件正被已运行的进程加载（无法直接覆盖），则先把旧文件改名（Windows 允许重命名已加载的 DLL），
+	// 再把新文件放到原路径：新启动/新注入的进程会拿到新 DLL，已运行的进程继续使用旧映射不受影响。
+	void refresh_cached_dll(const std::filesystem::path& path, const char* data, unsigned int size)
+	{
+		namespace fs = std::filesystem;
+		if (cached_dll_matches(path, data, size))
+		{
+			return;
+		}
+		const fs::path newPath{std::format(L"{}.new.{}", path.native(), GetCurrentProcessId())};
+		{
+			std::ofstream tempFile{newPath, std::ios::binary | std::ios::trunc};
+			if (!tempFile)
+			{
+				throw std::runtime_error{std::format("Failed to create temp dll file: {}", newPath.string())};
+			}
+			tempFile.write(data, static_cast<std::streamsize>(size));
+			tempFile.close();
+			if (!tempFile)
+			{
+				std::error_code removeEc;
+				fs::remove(newPath, removeEc);
+				throw std::runtime_error{std::format("Failed to write temp dll file: {}", newPath.string())};
+			}
+		}
+		// 目标未被占用：直接替换
+		if (MoveFileExW(newPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+		{
+			return;
+		}
+		// 目标可能正被运行中的进程映射：先改名旧文件，再把新文件改名为目标
+		const fs::path oldPath{std::format(L"{}.old.{}.{}", path.native(), GetCurrentProcessId(), GetTickCount64())};
+		if (!MoveFileExW(path.c_str(), oldPath.c_str(), 0))
+		{
+			const DWORD moveOldError = GetLastError();
+			std::error_code removeEc;
+			fs::remove(newPath, removeEc);
+			throw std::runtime_error{std::format("Failed to replace cached dll: {}, error code: {}", path.string(), moveOldError)};
+		}
+		if (!MoveFileExW(newPath.c_str(), path.c_str(), 0))
+		{
+			const DWORD moveNewError = GetLastError();
+			MoveFileExW(oldPath.c_str(), path.c_str(), 0);
+			std::error_code removeEc;
+			fs::remove(newPath, removeEc);
+			throw std::runtime_error{std::format("Failed to move new cached dll: {}, error code: {}", path.string(), moveNewError)};
+		}
+		// 旧文件若仍被旧进程映射则删除失败，留待后续启动时清理
+		std::error_code removeEc;
+		fs::remove(oldPath, removeEc);
+	}
+
+	// 清理之前热替换遗留的旧缓存文件（<flag>_*.bin.old.*）；仍被占用的忽略，下次启动再清
+	void cleanup_stale_dll_cache(const std::filesystem::path& binDir, std::wstring_view flagName)
+	{
+		namespace fs = std::filesystem;
+		std::error_code ec;
+		for (const fs::directory_entry& entry : fs::directory_iterator(binDir, ec))
+		{
+			if (!entry.is_regular_file(ec) || ec)
+			{
+				continue;
+			}
+			const std::wstring name = entry.path().filename().native();
+			if (!name.starts_with(std::format(L"{}_", flagName)) || name.find(L".old.") == std::wstring::npos)
+			{
+				continue;
+			}
+			std::error_code removeEc;
+			fs::remove(entry.path(), removeEc);
+		}
+	}
+
 	std::string Env::ensureDllInDeviceAndReturnPath() const
 	{
 		namespace fs = std::filesystem;
@@ -272,27 +370,18 @@ namespace biz
 			fs::create_directories(binDir);
 		}
 
+		// 清理之前热替换遗留的旧 DLL 缓存（仍被运行中进程占用的会在后续启动时清理）
+		cleanup_stale_dll_cache(binDir, m_flagName);
+
+		// 缓存文件（bin\<flag>_32.bin / _64.bin）必须与当前内嵌的 MemoryDll 保持一致：
+		// 旧版本 2Box 只在文件不存在时写入，导致升级后已有环境仍一直使用旧版 DLL（新功能/修复无法生效）。
 		std::string dllFullPath;
 		const fs::path path32{get_dll_full_path<ArchBit::Bit32>(binDir, m_flagName)};
-		if (!fs::exists(path32))
-		{
-			const fs::path tempPath{get_dll_full_path<ArchBit::Bit32>(binDir, m_flagName, L"temp")};
-			const auto [address, size] = get_core_data().dll32;
-			std::ofstream tempFile{tempPath, std::ios::binary | std::ios::trunc};
-			tempFile.write(address, size);
-			tempFile.close();
-			fs::rename(tempPath, path32);
-		}
+		const auto [address32, size32] = get_core_data().dll32;
+		refresh_cached_dll(path32, address32, size32);
 		const fs::path path64{get_dll_full_path<ArchBit::Bit64>(binDir, m_flagName)};
-		if (!fs::exists(path64))
-		{
-			const fs::path tempPath{get_dll_full_path<ArchBit::Bit64>(binDir, m_flagName, L"temp")};
-			const auto [address, size] = get_core_data().dll64;
-			std::ofstream tempFile{tempPath, std::ios::binary | std::ios::trunc};
-			tempFile.write(address, size);
-			tempFile.close();
-			fs::rename(tempPath, path64);
-		}
+		const auto [address64, size64] = get_core_data().dll64;
+		refresh_cached_dll(path64, address64, size64);
 
 		if constexpr (CURRENT_ARCH_BIT == ArchBit::Bit32)
 		{
@@ -326,6 +415,7 @@ namespace biz
 			fs::rename(path64, tempPath);
 			fs::remove(tempPath);
 		}
+		cleanup_stale_dll_cache(binDir, m_flagName);
 	}
 
 	std::shared_ptr<ProcessInfo> Env::addProcess(DWORD pid)

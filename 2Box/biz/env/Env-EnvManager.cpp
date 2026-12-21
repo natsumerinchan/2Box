@@ -76,6 +76,27 @@ namespace biz
 		{
 			loadEnvFrom(data.index, data.flag, data.flagName, data.name);
 		});
+		// 启动时同步所有环境缓存的注入 DLL：旧版本 2Box 只在缓存不存在时写入，升级后已有环境会一直使用旧版 MemoryDll，
+		// 导致新功能（如路径重定向排除名单）对旧环境不生效。
+		refreshCachedDlls();
+	}
+
+	void EnvManager::refreshCachedDlls() const
+	{
+		for (const std::shared_ptr<Env>& env : getAllEnv())
+		{
+			try
+			{
+				env->ensureDllInDeviceAndReturnPath();
+			}
+			catch (const std::exception& e)
+			{
+				OutputDebugStringA(std::format("[2Box] refresh cached dll for env {} failed: {}\n", env->getIndex(), e.what()).c_str());
+			}
+			catch (...)
+			{
+			}
+		}
 	}
 
 	void EnvManager::loadEnvFrom(std::uint32_t index, std::uint64_t flag, std::wstring_view flagName, std::wstring_view name)

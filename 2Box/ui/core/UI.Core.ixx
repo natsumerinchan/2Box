@@ -612,6 +612,11 @@ namespace ui
 	export std::optional<std::wstring> prompt_text_input(HWND owner, std::wstring_view title, std::wstring_view promptLabel,
 	                                                     std::wstring_view initialText, std::size_t maxLength);
 
+	// 多行文本输入对话框。点击“确定”返回编辑框中的原始文本（不做裁剪），取消或关闭返回 std::nullopt。
+	// withAddFolderButton 为 true 时提供一个“添加文件夹...”按钮，会把所选文件夹路径追加到文本末尾。
+	export std::optional<std::wstring> prompt_multiline_text_input(HWND owner, std::wstring_view title, std::wstring_view promptLabel,
+	                                                              std::wstring_view initialText, bool withAddFolderButton);
+
 	// 应用背景图片（仅界面效果的全局状态，持久化由调用方负责）
 	export inline constexpr std::wstring_view BACKGROUND_IMAGE_SETTING_NAME = L"BackgroundImagePath";
 	// 校验图片文件是否可以解码用作背景图片

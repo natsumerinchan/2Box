@@ -210,6 +210,9 @@
     <ClCompile Include="ui\core\UI.Core-Background.cpp">
       <Filter>src\ui\core</Filter>
     </ClCompile>
+    <ClCompile Include="..\common\header_units\redirect_exclude.cpp">
+      <Filter>src\ui\core</Filter>
+    </ClCompile>
     <ClCompile Include="ui\control\biz_ctrl\UI.FeaturesArea.ixx">
       <Filter>src\ui\control\biz_ctrl</Filter>
     </ClCompile>

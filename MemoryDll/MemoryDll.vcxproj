@@ -198,6 +198,7 @@
     <ClCompile Include="dllmain.cpp" />
     <ClCompile Include="global_data\GlobalData.cpp" />
     <ClCompile Include="global_data\GlobalData.ixx" />
+    <ClCompile Include="..\common\header_units\redirect_exclude.cpp" />
     <ClCompile Include="hook\Hook-Advapi32.ixx" />
     <ClCompile Include="hook\Hook-All.ixx" />
     <ClCompile Include="hook\Hook-Core.ixx" />
